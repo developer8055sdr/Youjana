@@ -1,7 +1,12 @@
 import { paginationOptsValidator } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { authComponent } from "./auth";
 import {
   categoryValidator,
@@ -47,6 +52,22 @@ interface LocationInput {
   village: string;
 }
 
+async function getOptionalAuthUser(ctx: QueryCtx | MutationCtx) {
+  try {
+    return await authComponent.getAuthUser(ctx);
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuthUser(ctx: QueryCtx | MutationCtx) {
+  const user = await getOptionalAuthUser(ctx);
+  if (!user) {
+    throw new ConvexError("Unauthorized");
+  }
+  return user;
+}
+
 function cleanStr(value: string | undefined, maxLen = 120): string {
   if (!value) return "";
   return value.trim().replace(/\s+/g, " ").slice(0, maxLen);
@@ -72,7 +93,11 @@ async function computeAadhaarHash(
 ): Promise<string | undefined> {
   if (!/^\d{12}$/.test(aadhaarDigits)) return undefined;
   const secret = process.env.AADHAAR_HASH_SECRET;
-  if (!secret) return undefined;
+  if (!secret) {
+    throw new Error(
+      "Server configuration error: Aadhaar hashing is not configured."
+    );
+  }
 
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
@@ -101,7 +126,8 @@ function normalizeRecordFields(input: {
   const rawVoterId = cleanUpperStr(input.wife.voterId, 32);
   const rawReferenceNo = cleanUpperStr(input.wife.referenceNo, 32);
   const voterIdType: "epic" | "reference" =
-    input.wife.voterIdType === "reference" || (!rawVoterId && Boolean(rawReferenceNo))
+    input.wife.voterIdType === "reference" ||
+    (!rawVoterId && Boolean(rawReferenceNo))
       ? "reference"
       : "epic";
 
@@ -112,7 +138,9 @@ function normalizeRecordFields(input: {
 
   const wifeMobile = cleanDigits(input.wife.mobile, 10);
   if (wifeMobile.length > 0 && wifeMobile.length !== 10) {
-    throw new Error("Wife Mobile number must be exactly 10 digits if provided.");
+    throw new Error(
+      "Wife Mobile number must be exactly 10 digits if provided."
+    );
   }
 
   const husbandLast4 = cleanDigits(input.husband.aadhaarLast4, 4);
@@ -329,7 +357,7 @@ async function applyStatsDelta(
 export const getDashboardStats = query({
   args: {},
   handler: async (ctx) => {
-    const user = await authComponent.getAuthUser(ctx);
+    const user = await getOptionalAuthUser(ctx);
     if (!user) return null;
 
     const stats = await ctx.db
@@ -378,7 +406,7 @@ export const list = query({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
+    const user = await getOptionalAuthUser(ctx);
     if (!user) {
       return { page: [], isDone: true, continueCursor: "" };
     }
@@ -512,12 +540,11 @@ export const list = query({
 export const getSensitiveAadhaar = query({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const doc = await ctx.db.get(args.id);
     if (!doc || doc.userId !== user._id) {
-      throw new Error("Record not found");
+      throw new ConvexError("Record not found");
     }
 
     return { aadhaar: doc.wife.aadhaar };
@@ -533,8 +560,7 @@ export const create = mutation({
     location: v.optional(locationValidator),
   },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const normalized = normalizeRecordFields({
       category: args.category,
@@ -584,12 +610,11 @@ export const update = mutation({
     location: v.optional(locationValidator),
   },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing || existing.userId !== user._id) {
-      throw new Error("Record not found");
+      throw new ConvexError("Record not found");
     }
 
     const normalized = normalizeRecordFields({
@@ -602,7 +627,8 @@ export const update = mutation({
     const wifeAadhaarHash = await computeAadhaarHash(normalized.wife.aadhaar);
 
     await ctx.db.patch(args.id, {
-      isPaid: args.isPaid !== undefined ? args.isPaid : Boolean(existing.isPaid),
+      isPaid:
+        args.isPaid !== undefined ? args.isPaid : Boolean(existing.isPaid),
       hasReferenceNo: normalized.hasReferenceNo,
       updatedAt: Date.now(),
       titleSortKey: normalized.titleSortKey,
@@ -621,12 +647,11 @@ export const update = mutation({
 export const toggleCompleted = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing || existing.userId !== user._id) {
-      throw new Error("Record not found");
+      throw new ConvexError("Record not found");
     }
 
     const nextCompleted = !existing.isCompleted;
@@ -652,12 +677,11 @@ export const toggleCompleted = mutation({
 export const togglePaid = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing || existing.userId !== user._id) {
-      throw new Error("Record not found");
+      throw new ConvexError("Record not found");
     }
 
     const nextPaid = !Boolean(existing.isPaid);
@@ -673,12 +697,11 @@ export const togglePaid = mutation({
 export const toggleDisabled = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing || existing.userId !== user._id) {
-      throw new Error("Record not found");
+      throw new ConvexError("Record not found");
     }
 
     const nextDisabled = !existing.isDisabled;
@@ -715,12 +738,11 @@ export const toggleDisabled = mutation({
 export const remove = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const existing = await ctx.db.get(args.id);
     if (!existing || existing.userId !== user._id) {
-      throw new Error("Record not found");
+      throw new ConvexError("Record not found");
     }
 
     await ctx.db.delete(args.id);
@@ -750,7 +772,7 @@ export const exportRecordsPage = query({
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
+    const user = await getOptionalAuthUser(ctx);
     if (!user) {
       return { page: [], isDone: true, continueCursor: "" };
     }
@@ -794,11 +816,10 @@ export const importBatch = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     if (args.records.length > MAX_IMPORT_BATCH_SIZE) {
-      throw new Error(
+      throw new ConvexError(
         `Maximum ${MAX_IMPORT_BATCH_SIZE} records allowed per import.`
       );
     }
@@ -937,8 +958,7 @@ export const clearByTargetBatch = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await authComponent.getAuthUser(ctx);
-    if (!user) throw new Error("Unauthorized");
+    const user = await requireAuthUser(ctx);
 
     const batch =
       args.target === "all"

@@ -12,7 +12,10 @@ export const villagerFormSchema = z.object({
     aadhaar: z
       .string()
       .trim()
-      .regex(/^(\d{0,12})$/, "Aadhaar must contain only digits (max 12)"),
+      .regex(
+        /^(?:\d{12})?$/,
+        "Aadhaar must be empty or exactly 12 digits"
+      ),
     voterId: z.string().trim().max(32, "Voter ID is too long (max 32)"),
     referenceNo: z
       .string()
@@ -22,7 +25,10 @@ export const villagerFormSchema = z.object({
     mobile: z
       .string()
       .trim()
-      .regex(/^(\d{0,10})$/, "Mobile must contain only digits (max 10)"),
+      .regex(
+        /^(?:\d{10})?$/,
+        "Mobile number must be empty or exactly 10 digits"
+      ),
     partNo: z.string().trim().max(30, "Part number is too long (max 30)"),
     serialNo: z.string().trim().max(30, "Serial number is too long (max 30)"),
   }),
@@ -31,8 +37,11 @@ export const villagerFormSchema = z.object({
     aadhaarLast4: z
       .string()
       .trim()
-      .regex(/^(\d{0,4})$/, "Enter only the last 4 digits"),
-    voterId: z.string().trim().max(24, "Voter ID is too long (max 24)"),
+      .regex(
+        /^(?:\d{4})?$/,
+        "Husband Aadhaar must be empty or the last 4 digits"
+      ),
+    voterId: z.string().trim().max(32, "Voter ID is too long (max 32)"),
   }),
   location: z
     .object({

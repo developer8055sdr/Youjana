@@ -25,6 +25,7 @@ import { villagerFormSchema } from "@/lib/validations/villager";
 type ImportStrategy = "add-all" | "skip-duplicates" | "update-matching";
 
 const MAX_IMPORT_LIMIT = 100;
+const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024; // 2 MB guard before reading file into memory
 
 interface ParsedImportRecord {
   category: "my_villagers" | "other_villagers";
@@ -372,6 +373,16 @@ export function SettingsView() {
 
     setImportSummary(null);
     setTruncatedCount(0);
+
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setValidRecords([]);
+      setInvalidCount(0);
+      setImportFileName(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      toast.error("JSON file is too large (maximum 2 MB allowed).");
+      return;
+    }
+
     setImportFileName(file.name);
 
     try {
@@ -537,8 +548,8 @@ export function SettingsView() {
           JSON Export
         </h2>
         <p className="mt-0.5 text-sm text-[var(--text-muted)]">
-          Download a portable backup of your own FamilyDesk records. Keep
-          exported files stored privately.
+          Download a portable backup of your own FamilyDesk records. Exported
+          files contain unmasked citizen identifiers—keep them stored privately.
         </p>
 
         <div className="mt-4 flex flex-wrap gap-2.5">
@@ -573,8 +584,8 @@ export function SettingsView() {
           JSON Import
         </h2>
         <p className="mt-0.5 text-sm text-[var(--text-muted)]">
-          Import up to {MAX_IMPORT_LIMIT} records per JSON file (supports My
-          Villagers, Other Villagers, or All Records exports).
+          Import up to {MAX_IMPORT_LIMIT} records per JSON file (max 2 MB,
+          supports My Villagers, Other Villagers, or All Records exports).
         </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">

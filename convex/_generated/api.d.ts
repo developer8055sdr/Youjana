@@ -10,7 +10,6 @@
 
 import type * as auth from "../auth.js";
 import type * as http from "../http.js";
-import type * as lib_villagerValidation from "../lib/villagerValidation.js";
 import type * as preferences from "../preferences.js";
 import type * as villagers from "../villagers.js";
 
@@ -23,7 +22,6 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   http: typeof http;
-  "lib/villagerValidation": typeof lib_villagerValidation;
   preferences: typeof preferences;
   villagers: typeof villagers;
 }>;

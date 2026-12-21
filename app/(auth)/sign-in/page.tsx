@@ -20,6 +20,8 @@ import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
 import { authClient } from "@/lib/auth-client";
 
+type SocialProvider = "google" | "github";
+
 function GoogleIcon() {
   return (
     <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -43,10 +45,27 @@ function GoogleIcon() {
   );
 }
 
+function GitHubIcon() {
+  return (
+    <svg
+      className="h-5 w-5 shrink-0 fill-current"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+      />
+    </svg>
+  );
+}
+
 export default function SignInPage() {
   const router = useRouter();
   const user = useQuery(api.auth.getCurrentUser);
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingInProvider, setSigningInProvider] =
+    useState<SocialProvider | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -54,17 +73,21 @@ export default function SignInPage() {
     }
   }, [user, router]);
 
-  const handleGoogleSignIn = async () => {
-    if (signingIn) return;
-    setSigningIn(true);
+  const handleSocialSignIn = async (provider: SocialProvider) => {
+    if (signingInProvider) return;
+    setSigningInProvider(provider);
     try {
-      await authClient.signIn.social({
-        provider: "google",
+      const res = await authClient.signIn.social({
+        provider,
         callbackURL: "/dashboard",
       });
+      if (res?.error) {
+        throw new Error(res.error.message || "Sign-in failed");
+      }
     } catch {
-      toast.error("Could not start Google sign-in. Please try again.");
-      setSigningIn(false);
+      const label = provider === "google" ? "Google" : "GitHub";
+      toast.error(`Could not start ${label} sign-in. Please try again.`);
+      setSigningInProvider(null);
     }
   };
 
@@ -108,15 +131,14 @@ export default function SignInPage() {
 
           <button
             type="button"
-            disabled={signingIn}
-            onClick={handleGoogleSignIn}
-            className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-xs font-semibold text-white shadow-[var(--shadow-xs)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
+            onClick={() =>
+              document
+                .getElementById("sign-in-card")
+                ?.scrollIntoView({ behavior: "smooth" })
+            }
+            className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-xs font-semibold text-white shadow-[var(--shadow-xs)] transition hover:bg-[var(--accent-hover)]"
           >
-            {signingIn ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <span>Sign In</span>
-            )}
+            <span>Sign In</span>
           </button>
         </div>
       </header>
@@ -151,35 +173,59 @@ export default function SignInPage() {
             </p>
 
             {/* Primary Sign-In Action Card */}
-            <div className="max-w-md rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-md)]">
+            <div
+              id="sign-in-card"
+              className="max-w-md rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-md)]"
+            >
               <div className="mb-3.5">
                 <h2 className="text-sm font-bold text-[var(--text-primary)]">
                   Access your private workspace
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  Sign in with Google to sync your records securely across all
-                  your devices.
+                  Sign in with Google or GitHub to sync your records securely
+                  across all your devices.
                 </p>
               </div>
 
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={handleGoogleSignIn}
-                className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-semibold text-[var(--text-primary)] shadow-[var(--shadow-xs)] transition hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {signingIn ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                    <span>Connecting to Google...</span>
-                  </>
-                ) : (
-                  <>
-                    <GoogleIcon />
-                    <span>Continue with Google</span>
-                  </>
-                )}
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={signingInProvider !== null}
+                  onClick={() => handleSocialSignIn("google")}
+                  className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-semibold text-[var(--text-primary)] shadow-[var(--shadow-xs)] transition hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {signingInProvider === "google" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                      <span>Connecting to Google...</span>
+                    </>
+                  ) : (
+                    <>
+                      <GoogleIcon />
+                      <span>Continue with Google</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={signingInProvider !== null}
+                  onClick={() => handleSocialSignIn("github")}
+                  className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-semibold text-[var(--text-primary)] shadow-[var(--shadow-xs)] transition hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {signingInProvider === "github" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                      <span>Connecting to GitHub...</span>
+                    </>
+                  ) : (
+                    <>
+                      <GitHubIcon />
+                      <span>Continue with GitHub</span>
+                    </>
+                  )}
+                </button>
+              </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border)] pt-3.5 text-[11px] font-medium text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
@@ -257,6 +303,9 @@ export default function SignInPage() {
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-[var(--success-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--success)]">
+                      Paid
+                    </span>
                     <span className="rounded-full bg-[var(--ref-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ref-accent)]">
                       Ref No.
                     </span>
@@ -273,13 +322,17 @@ export default function SignInPage() {
                     </span>
                     <div className="mt-1.5 space-y-1 text-xs">
                       <div className="flex justify-between gap-2">
-                        <span className="text-[var(--text-muted)]">ID Status</span>
+                        <span className="text-[var(--text-muted)]">
+                          ID Status
+                        </span>
                         <span className="font-medium text-[var(--text-primary)]">
                           Masked &amp; Protected
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-[var(--text-muted)]">Part / Serial</span>
+                        <span className="text-[var(--text-muted)]">
+                          Part / Serial
+                        </span>
                         <span className="font-mono font-medium text-[var(--text-primary)]">
                           P-42 / S-118
                         </span>
@@ -299,7 +352,9 @@ export default function SignInPage() {
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-[var(--text-muted)]">Voter EPIC</span>
+                        <span className="text-[var(--text-muted)]">
+                          Voter EPIC
+                        </span>
                         <span className="font-mono font-medium text-[var(--text-primary)]">
                           UP/14/092/418
                         </span>
@@ -356,7 +411,7 @@ export default function SignInPage() {
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                 Find any record by name, Voter ID, Form 6 Reference No., mobile,
                 part/serial number, or village—plus filter by Pending,
-                Completed, or Disabled.
+                Completed, Paid, Unpaid, or Disabled.
               </p>
             </article>
 
