@@ -93,14 +93,26 @@ function normalizeImportedItem(
       ? (obj.location as Record<string, unknown>)
       : {};
 
+  const locationValues = {
+    district: cleanText(locRaw.district ?? obj.district).slice(0, 100),
+    tehsil: cleanText(locRaw.tehsil ?? obj.tehsil).slice(0, 100),
+    block: cleanText(locRaw.block ?? obj.block).slice(0, 100),
+    gramPanchayat: cleanText(
+      locRaw.gramPanchayat ?? obj.gramPanchayat
+    ).slice(0, 100),
+    village: cleanText(locRaw.village ?? obj.village).slice(0, 100),
+  };
+
   const hasLocationValues = Boolean(
-    cleanText(locRaw.district ?? obj.district) ||
-      cleanText(locRaw.tehsil ?? obj.tehsil) ||
-      cleanText(locRaw.block ?? obj.block) ||
-      cleanText(locRaw.gramPanchayat ?? obj.gramPanchayat) ||
-      cleanText(locRaw.village ?? obj.village)
+    locationValues.district ||
+      locationValues.tehsil ||
+      locationValues.block ||
+      locationValues.gramPanchayat ||
+      locationValues.village
   );
 
+  // Always honor the record's own category first so mixed "all" backups
+  // distribute entries into their exact original categories.
   const category =
     normalizeCategoryValue(obj.category) ??
     fallbackCategory ??
@@ -119,51 +131,52 @@ function normalizeImportedItem(
       ? (obj.wifeElection as Record<string, unknown>)
       : {};
 
-  const rawVoterId = cleanUpper(wifeRaw.voterId ?? obj.wifeVoterId);
-  const rawRefNo = cleanUpper(wifeRaw.referenceNo ?? obj.wifeReferenceNo);
+  const rawVoterId = cleanUpper(wifeRaw.voterId ?? obj.wifeVoterId).slice(0, 32);
+  const rawRefNo = cleanUpper(wifeRaw.referenceNo ?? obj.wifeReferenceNo).slice(
+    0,
+    32
+  );
   const voterIdType: "epic" | "reference" =
     wifeRaw.voterIdType === "reference" || (!rawVoterId && Boolean(rawRefNo))
       ? "reference"
       : "epic";
 
+  const wifeAadhaarDigits = sanitizeDigits(
+    wifeRaw.aadhaar ?? obj.wifeAadhaar,
+    12
+  );
+  const wifeMobileDigits = sanitizeDigits(
+    wifeRaw.mobile ?? obj.wifeMobile,
+    10
+  );
   const husbandDigits = sanitizeDigits(
     husbandRaw.aadhaarLast4 ?? husbandRaw.aadhaar ?? obj.husbandAadhaar
   );
+  const husbandLast4 =
+    husbandDigits.length > 4 ? husbandDigits.slice(-4) : husbandDigits;
 
   const candidate = {
     category,
     wife: {
-      fullName: cleanText(wifeRaw.fullName ?? obj.wifeName),
-      aadhaar: sanitizeDigits(wifeRaw.aadhaar ?? obj.wifeAadhaar, 12),
+      fullName: cleanText(wifeRaw.fullName ?? obj.wifeName).slice(0, 120),
+      aadhaar: wifeAadhaarDigits.length === 12 ? wifeAadhaarDigits : "",
       voterId: rawVoterId,
       referenceNo: rawRefNo,
       voterIdType,
-      mobile: sanitizeDigits(wifeRaw.mobile ?? obj.wifeMobile, 10),
+      mobile: wifeMobileDigits.length === 10 ? wifeMobileDigits : "",
       partNo: cleanText(
         wifeRaw.partNo ?? legacyWifeElection.partNo ?? obj.partNo
-      ),
+      ).slice(0, 30),
       serialNo: cleanText(
         wifeRaw.serialNo ?? legacyWifeElection.serialNo ?? obj.serialNo
-      ),
+      ).slice(0, 30),
     },
     husband: {
-      fullName: cleanText(husbandRaw.fullName ?? obj.husbandName),
-      aadhaarLast4:
-        husbandDigits.length > 4 ? husbandDigits.slice(-4) : husbandDigits,
-      voterId: cleanUpper(husbandRaw.voterId ?? obj.husbandVoterId),
+      fullName: cleanText(husbandRaw.fullName ?? obj.husbandName).slice(0, 120),
+      aadhaarLast4: husbandLast4.length === 4 ? husbandLast4 : "",
+      voterId: cleanUpper(husbandRaw.voterId ?? obj.husbandVoterId).slice(0, 32),
     },
-    location:
-      category === "other_villagers"
-        ? {
-            district: cleanText(locRaw.district ?? obj.district),
-            tehsil: cleanText(locRaw.tehsil ?? obj.tehsil),
-            block: cleanText(locRaw.block ?? obj.block),
-            gramPanchayat: cleanText(
-              locRaw.gramPanchayat ?? obj.gramPanchayat
-            ),
-            village: cleanText(locRaw.village ?? obj.village),
-          }
-        : undefined,
+    location: category === "other_villagers" ? locationValues : undefined,
   };
 
   const validated = villagerFormSchema.safeParse(candidate);
@@ -208,7 +221,7 @@ function extractRawEntries(parsed: unknown): {
       ? (root.data as Record<string, unknown>)
       : root;
 
-  const topFallback = normalizeCategoryValue(
+  const rawTarget = normalizeCategoryValue(
     container.target ?? root.target ?? container.category ?? root.category
   );
 
@@ -216,8 +229,8 @@ function extractRawEntries(parsed: unknown): {
     key: string;
     fallback?: "my_villagers" | "other_villagers";
   }> = [
-    { key: "records", fallback: topFallback },
-    { key: "items", fallback: topFallback },
+    { key: "records", fallback: rawTarget },
+    { key: "items", fallback: rawTarget },
     { key: "my_villagers", fallback: "my_villagers" },
     { key: "myVillagers", fallback: "my_villagers" },
     { key: "other_villagers", fallback: "other_villagers" },
@@ -242,7 +255,7 @@ function extractRawEntries(parsed: unknown): {
       container.wifeName ||
       container.husbandName)
   ) {
-    entries.push({ item: container, fallback: topFallback });
+    entries.push({ item: container, fallback: rawTarget });
   }
 
   return { entries, foundEmptyContainer };
