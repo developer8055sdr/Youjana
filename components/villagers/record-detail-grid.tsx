@@ -5,7 +5,7 @@ import { useConvex } from "convex/react";
 import { Check, Copy, Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
-import { cn, formatAadhaarDisplay } from "@/lib/utils";
+import { cn, formatAadhaarDisplay, sanitizeDigits } from "@/lib/utils";
 import type { SafeVillagerRecord } from "./types";
 
 interface RecordDetailGridProps {
@@ -16,18 +16,26 @@ interface RecordDetailGridProps {
 interface DetailRowProps {
   label: string;
   value: string;
+  copyValue?: string;
   mono?: boolean;
   largeText?: boolean;
 }
 
-function DetailRow({ label, value, mono = false, largeText = false }: DetailRowProps) {
+function DetailRow({
+  label,
+  value,
+  copyValue,
+  mono = false,
+  largeText = false,
+}: DetailRowProps) {
   const [copied, setCopied] = useState(false);
   const cleaned = value.trim();
+  const textToCopy = (copyValue ?? cleaned).trim();
 
   const handleCopy = async () => {
-    if (!cleaned) return;
+    if (!textToCopy) return;
     try {
-      await navigator.clipboard.writeText(cleaned);
+      await navigator.clipboard.writeText(textToCopy);
       setCopied(true);
       toast.success(`Copied ${label}`);
       window.setTimeout(() => setCopied(false), 1500);
@@ -61,7 +69,7 @@ function DetailRow({ label, value, mono = false, largeText = false }: DetailRowP
         </span>
       </div>
 
-      {cleaned && (
+      {textToCopy && (
         <button
           type="button"
           onClick={handleCopy}
@@ -100,8 +108,9 @@ function WifeAadhaarRow({ record, largeText = false }: WifeAadhaarRowProps) {
       const res = await convex.query(api.villagers.getSensitiveAadhaar, {
         id: record._id,
       });
-      setFullAadhaar(res.aadhaar);
-      return res.aadhaar;
+      const digits = sanitizeDigits(res.aadhaar, 12);
+      setFullAadhaar(digits);
+      return digits;
     } catch {
       toast.error("Could not load Aadhaar number");
       return null;
@@ -123,9 +132,10 @@ function WifeAadhaarRow({ record, largeText = false }: WifeAadhaarRowProps) {
 
   const handleCopy = async () => {
     const value = await fetchFullAadhaar();
-    if (!value) return;
+    const cleanDigits = sanitizeDigits(value, 12);
+    if (!cleanDigits) return;
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(cleanDigits);
       setCopied(true);
       toast.success("Copied Aadhaar Number");
       window.setTimeout(() => setCopied(false), 1500);
@@ -207,6 +217,8 @@ export function RecordDetailGrid({
   record,
   largeText = false,
 }: RecordDetailGridProps) {
+  const husbandLast4 = sanitizeDigits(record.husband.aadhaarLast4).slice(-4);
+
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       {/* Wife Panel */}
@@ -249,6 +261,7 @@ export function RecordDetailGrid({
           <DetailRow
             label="Mobile Number"
             value={record.wife.mobile}
+            copyValue={sanitizeDigits(record.wife.mobile, 10)}
             mono
             largeText={largeText}
           />
@@ -280,11 +293,8 @@ export function RecordDetailGrid({
           />
           <DetailRow
             label="Aadhaar (Last 4 Digits)"
-            value={
-              record.husband.aadhaarLast4
-                ? `XXXX XXXX ${record.husband.aadhaarLast4}`
-                : ""
-            }
+            value={husbandLast4 ? `XXXX XXXX ${husbandLast4}` : ""}
+            copyValue={husbandLast4}
             mono
             largeText={largeText}
           />
