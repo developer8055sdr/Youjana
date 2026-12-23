@@ -157,7 +157,7 @@ function normalizeRecordFields(input: {
         }
       : undefined;
 
-  const hasReferenceNo = Boolean(wife.referenceNo);
+  const hasReferenceNo = Boolean(wife.referenceNo || registrationRefNo);
 
   const primaryTitle =
     wife.fullName ||
@@ -217,6 +217,12 @@ function normalizeRecordFields(input: {
   };
 }
 
+function docHasAnyReferenceNo(doc: Doc<"villagers">): boolean {
+  const hasWifeRef = Boolean(doc.wife.referenceNo?.trim());
+  const hasRegRef = Boolean(doc.registrationRefNo?.trim());
+  return hasWifeRef || hasRegRef;
+}
+
 function toSafeRecord(doc: Doc<"villagers">) {
   return {
     _id: doc._id,
@@ -226,7 +232,7 @@ function toSafeRecord(doc: Doc<"villagers">) {
     isDisabled: doc.isDisabled,
     isPaid: Boolean(doc.isPaid),
     registrationRefNo: doc.registrationRefNo ?? "",
-    hasReferenceNo: doc.hasReferenceNo,
+    hasReferenceNo: docHasAnyReferenceNo(doc),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
     wife: {
@@ -254,7 +260,7 @@ function matchesStatus(doc: Doc<"villagers">, status: StatusFilter): boolean {
   if (status === "pending") return !doc.isCompleted;
   if (status === "paid") return Boolean(doc.isPaid);
   if (status === "unpaid") return !doc.isPaid;
-  if (status === "ref-only") return doc.hasReferenceNo;
+  if (status === "ref-only") return docHasAnyReferenceNo(doc);
   return true;
 }
 
@@ -441,8 +447,6 @@ export const list = query({
             builder = builder.eq("isCompleted", true);
           } else if (args.status === "pending") {
             builder = builder.eq("isCompleted", false);
-          } else if (args.status === "ref-only") {
-            builder = builder.eq("hasReferenceNo", true);
           }
 
           return builder;
@@ -510,7 +514,13 @@ export const list = query({
               ? orderedQuery.filter((q) => q.neq(q.field("isPaid"), true))
               : args.status === "ref-only"
                 ? orderedQuery.filter((q) =>
-                    q.eq(q.field("hasReferenceNo"), true)
+                    q.or(
+                      q.eq(q.field("hasReferenceNo"), true),
+                      q.and(
+                        q.neq(q.field("registrationRefNo"), undefined),
+                        q.neq(q.field("registrationRefNo"), "")
+                      )
+                    )
                   )
                 : orderedQuery;
 
@@ -518,7 +528,9 @@ export const list = query({
 
     return {
       ...res,
-      page: res.page.map(toSafeRecord),
+      page: res.page
+        .filter((doc) => matchesStatus(doc, args.status))
+        .map(toSafeRecord),
     };
   },
 });
