@@ -24,14 +24,16 @@ import { villagerFormSchema } from "@/lib/validations/villager";
 
 type ImportStrategy = "add-all" | "skip-duplicates" | "update-matching";
 
-const MAX_IMPORT_LIMIT = 100;
-const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024; // 2 MB guard before reading file into memory
+const IMPORT_CHUNK_SIZE = 100;
+const MAX_IMPORT_RECORDS = 5000;
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB guard
 
 interface ParsedImportRecord {
   category: "my_villagers" | "other_villagers";
   isCompleted?: boolean;
   isDisabled?: boolean;
   isPaid?: boolean;
+  registrationRefNo?: string;
   createdAt?: number;
   updatedAt?: number;
   wife: {
@@ -56,6 +58,17 @@ interface ParsedImportRecord {
     gramPanchayat: string;
     village: string;
   };
+}
+
+function formatActionError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : "";
+  if (raw.includes("ACCESS_DENIED")) {
+    return "Access denied. Your account is not authorized to perform this action.";
+  }
+  if (raw.includes("UNAUTHENTICATED")) {
+    return "Your session has expired. Please sign in again.";
+  }
+  return raw || fallback;
 }
 
 function parseTimestamp(val: unknown): number | undefined {
@@ -111,8 +124,6 @@ function normalizeImportedItem(
       locationValues.village
   );
 
-  // Always honor the record's own category first so mixed "all" backups
-  // distribute entries into their exact original categories.
   const category =
     normalizeCategoryValue(obj.category) ??
     fallbackCategory ??
@@ -182,11 +193,14 @@ function normalizeImportedItem(
   const validated = villagerFormSchema.safeParse(candidate);
   if (!validated.success) return null;
 
+  const regRef = cleanUpper(obj.registrationRefNo).slice(0, 64);
+
   return {
     ...validated.data,
     isCompleted: Boolean(obj.isCompleted),
     isDisabled: Boolean(obj.isDisabled),
     isPaid: Boolean(obj.isPaid),
+    registrationRefNo: regRef || undefined,
     createdAt: parseTimestamp(obj.createdAt),
     updatedAt: parseTimestamp(obj.updatedAt),
   };
@@ -279,6 +293,10 @@ export function SettingsView() {
   const [truncatedCount, setTruncatedCount] = useState(0);
   const [strategy, setStrategy] = useState<ImportStrategy>("skip-duplicates");
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    processed: number;
+    total: number;
+  } | null>(null);
   const [importSummary, setImportSummary] = useState<{
     added: number;
     updated: number;
@@ -291,8 +309,8 @@ export function SettingsView() {
     try {
       await updatePrefs({ theme: nextTheme });
       toast.success(`Switched to ${nextTheme} theme`);
-    } catch {
-      toast.error("Could not save theme preference");
+    } catch (err) {
+      toast.error(formatActionError(err, "Could not save theme preference"));
     }
   };
 
@@ -317,6 +335,7 @@ export function SettingsView() {
             isCompleted: doc.isCompleted,
             isDisabled: doc.isDisabled,
             isPaid: Boolean(doc.isPaid),
+            registrationRefNo: doc.registrationRefNo || undefined,
             createdAt: doc.createdAt,
             updatedAt: doc.updatedAt,
             wife: {
@@ -373,8 +392,8 @@ export function SettingsView() {
       URL.revokeObjectURL(url);
 
       toast.success(`Exported ${allRecords.length} records`);
-    } catch {
-      toast.error("Export failed. Please try again.");
+    } catch (err) {
+      toast.error(formatActionError(err, "Export failed. Please try again."));
     } finally {
       setExporting(null);
     }
@@ -392,7 +411,7 @@ export function SettingsView() {
       setInvalidCount(0);
       setImportFileName(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      toast.error("JSON file is too large (maximum 2 MB allowed).");
+      toast.error("JSON file is too large (maximum 5 MB allowed).");
       return;
     }
 
@@ -423,11 +442,11 @@ export function SettingsView() {
         else invalid++;
       }
 
-      if (valid.length > MAX_IMPORT_LIMIT) {
-        setTruncatedCount(valid.length - MAX_IMPORT_LIMIT);
-        setValidRecords(valid.slice(0, MAX_IMPORT_LIMIT));
+      if (valid.length > MAX_IMPORT_RECORDS) {
+        setTruncatedCount(valid.length - MAX_IMPORT_RECORDS);
+        setValidRecords(valid.slice(0, MAX_IMPORT_RECORDS));
         toast.warning(
-          `Only the first ${MAX_IMPORT_LIMIT} records can be imported at once.`
+          `Only the first ${MAX_IMPORT_RECORDS} records can be imported per file.`
         );
       } else {
         setValidRecords(valid);
@@ -447,30 +466,47 @@ export function SettingsView() {
   const handleConfirmImport = async () => {
     if (validRecords.length === 0 || importing) return;
     setImporting(true);
+    setImportProgress({ processed: 0, total: validRecords.length });
+
+    let totalAdded = 0;
+    let totalUpdated = 0;
+    let totalSkipped = 0;
+
     try {
-      const recordsToSend = validRecords.slice(0, MAX_IMPORT_LIMIT);
-      const res = await importBatch({ strategy, records: recordsToSend });
+      for (let i = 0; i < validRecords.length; i += IMPORT_CHUNK_SIZE) {
+        const chunk = validRecords.slice(i, i + IMPORT_CHUNK_SIZE);
+        const res = await importBatch({ strategy, records: chunk });
+        totalAdded += res.added;
+        totalUpdated += res.updated;
+        totalSkipped += res.skipped;
+        setImportProgress({
+          processed: Math.min(i + chunk.length, validRecords.length),
+          total: validRecords.length,
+        });
+      }
 
       setImportSummary({
-        added: res.added,
-        updated: res.updated,
-        skipped: res.skipped,
+        added: totalAdded,
+        updated: totalUpdated,
+        skipped: totalSkipped,
       });
       setValidRecords([]);
       setInvalidCount(0);
       setTruncatedCount(0);
       setImportFileName(null);
       toast.success(
-        `Import complete: ${res.added} added, ${res.updated} updated, ${res.skipped} skipped`
+        `Import complete: ${totalAdded} added, ${totalUpdated} updated, ${totalSkipped} skipped`
       );
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Import failed. Please check the file and try again.";
-      toast.error(msg);
+      toast.error(
+        formatActionError(
+          err,
+          "Import failed. Please check the file and try again."
+        )
+      );
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -597,8 +633,9 @@ export function SettingsView() {
           JSON Import
         </h2>
         <p className="mt-0.5 text-sm text-[var(--text-muted)]">
-          Import up to {MAX_IMPORT_LIMIT} records per JSON file (max 2 MB,
-          supports My Villagers, Other Villagers, or All Records exports).
+          Import up to {MAX_IMPORT_RECORDS.toLocaleString()} records per JSON
+          file (max 5 MB, automatically uploaded in batches of{" "}
+          {IMPORT_CHUNK_SIZE}).
         </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -632,7 +669,7 @@ export function SettingsView() {
           <div className="mt-4 space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
             <div className="flex flex-wrap items-center gap-4 text-sm">
               <span className="font-semibold text-[var(--success)]">
-                Ready to import: {validRecords.length} (max {MAX_IMPORT_LIMIT})
+                Ready to import: {validRecords.length}
               </span>
               {invalidCount > 0 && (
                 <span className="font-semibold text-[var(--danger)]">
@@ -680,8 +717,8 @@ export function SettingsView() {
                   >
                     {importing && <Loader2 className="h-4 w-4 animate-spin" />}
                     <span>
-                      {importing
-                        ? "Importing..."
+                      {importing && importProgress
+                        ? `Importing ${importProgress.processed}/${importProgress.total}...`
                         : `Import ${validRecords.length} Records`}
                     </span>
                   </button>

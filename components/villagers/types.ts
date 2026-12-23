@@ -1,6 +1,7 @@
 import type { Id } from "@/convex/_generated/dataModel";
 
 export type VillagerCategory = "my_villagers" | "other_villagers";
+
 export type VillagerStatusFilter =
   | "all"
   | "pending"
@@ -8,7 +9,9 @@ export type VillagerStatusFilter =
   | "paid"
   | "unpaid"
   | "ref-only";
+
 export type VillagerVisibility = "active" | "disabled";
+
 export type VillagerSort = "newest" | "oldest" | "name-asc" | "name-desc";
 
 export interface SafeVillagerRecord {
@@ -18,6 +21,7 @@ export interface SafeVillagerRecord {
   isCompleted: boolean;
   isDisabled: boolean;
   isPaid?: boolean;
+  registrationRefNo?: string;
   hasReferenceNo: boolean;
   createdAt: number;
   updatedAt: number;

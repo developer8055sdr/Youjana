@@ -5,17 +5,29 @@ import { useMutation, useQuery } from "convex/react";
 import { Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
-import { sanitizeDigits } from "@/lib/utils";
+import { cn, normalizeIdDigits, sanitizeDigits } from "@/lib/utils";
 import { villagerFormSchema } from "@/lib/validations/villager";
 import type {
   SafeVillagerRecord,
   VillagerCategory,
 } from "@/components/villagers/types";
 
+type FieldErrorKey =
+  | "wife.fullName"
+  | "wife.aadhaar"
+  | "wife.voterId"
+  | "wife.referenceNo"
+  | "wife.mobile"
+  | "wife.partNo"
+  | "wife.serialNo"
+  | "husband.fullName"
+  | "husband.aadhaarLast4"
+  | "husband.voterId";
+
 interface RecordFormModalProps {
   open: boolean;
   defaultCategory: VillagerCategory;
-  editingRecord: SafeVillagerRecord | null;
+  editingRecord?: SafeVillagerRecord | null;
   onClose: () => void;
 }
 
@@ -31,7 +43,7 @@ export function RecordFormModal({
     <RecordFormModalContent
       key={editingRecord?._id ?? `new-${defaultCategory}`}
       defaultCategory={defaultCategory}
-      editingRecord={editingRecord}
+      editingRecord={editingRecord ?? null}
       onClose={onClose}
     />
   );
@@ -66,6 +78,9 @@ function RecordFormModalContent({
   const [isPaid, setIsPaid] = useState<boolean>(
     Boolean(editingRecord?.isPaid)
   );
+  const [registrationRefNo, setRegistrationRefNo] = useState(
+    editingRecord?.registrationRefNo ?? ""
+  );
   const [wifeIdType, setWifeIdType] = useState<"epic" | "reference">(
     initialIsRef ? "reference" : "epic"
   );
@@ -91,7 +106,7 @@ function RecordFormModalContent({
     editingRecord?.husband.fullName ?? ""
   );
   const [husbandAadhaar, setHusbandAadhaar] = useState(
-    editingRecord?.husband.aadhaarLast4 ?? ""
+    normalizeIdDigits(editingRecord?.husband.aadhaarLast4, "last4")
   );
   const [husbandVoterId, setHusbandVoterId] = useState(
     editingRecord?.husband.voterId ?? ""
@@ -109,8 +124,24 @@ function RecordFormModalContent({
   const [village, setVillage] = useState(editingRecord?.location?.village ?? "");
 
   const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<FieldErrorKey, string>>
+  >({});
+  const [serverError, setServerError] = useState<string | null>(null);
+
   const mouseDownOnBackdrop = useRef(false);
+  const inputRefs = useRef<
+    Partial<Record<FieldErrorKey, HTMLInputElement | null>>
+  >({});
+
+  const clearFieldError = (key: FieldErrorKey) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -126,31 +157,86 @@ function RecordFormModalContent({
   const wifeAadhaarValue =
     wifeAadhaarDraft !== null
       ? wifeAadhaarDraft
-      : (sensitiveData?.aadhaar ?? "");
+      : normalizeIdDigits(sensitiveData?.aadhaar, "full12");
+
+  const focusFirstInvalidField = (
+    errors: Partial<Record<FieldErrorKey, string>>
+  ) => {
+    const order: FieldErrorKey[] = [
+      "wife.fullName",
+      "wife.aadhaar",
+      "wife.voterId",
+      "wife.referenceNo",
+      "wife.mobile",
+      "wife.partNo",
+      "wife.serialNo",
+      "husband.fullName",
+      "husband.aadhaarLast4",
+      "husband.voterId",
+    ];
+    for (const key of order) {
+      if (errors[key]) {
+        const el = inputRefs.current[key];
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.focus();
+        }
+        break;
+      }
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting || waitingForAadhaar) return;
-    setFormError(null);
+    setServerError(null);
 
     const isRef = wifeIdType === "reference";
+    const normalizedWifeAadhaar = normalizeIdDigits(wifeAadhaarValue, "full12");
+    const normalizedWifeMobile = sanitizeDigits(wifeMobile, 10);
+    const normalizedHusbandLast4 = normalizeIdDigits(husbandAadhaar, "last4");
+
+    const nextErrors: Partial<Record<FieldErrorKey, string>> = {};
+
+    if (
+      normalizedWifeAadhaar.length > 0 &&
+      normalizedWifeAadhaar.length !== 12
+    ) {
+      nextErrors["wife.aadhaar"] =
+        "Please enter a valid 12-digit Aadhaar number.";
+    }
+    if (
+      normalizedWifeMobile.length > 0 &&
+      normalizedWifeMobile.length !== 10
+    ) {
+      nextErrors["wife.mobile"] =
+        "Please enter a valid 10-digit mobile number.";
+    }
+    if (
+      normalizedHusbandLast4.length > 0 &&
+      normalizedHusbandLast4.length !== 4
+    ) {
+      nextErrors["husband.aadhaarLast4"] =
+        "Please enter exactly the last 4 digits.";
+    }
+
     const payload = {
       category,
       wife: {
         fullName: wifeName.trim(),
-        aadhaar: sanitizeDigits(wifeAadhaarValue, 12),
+        aadhaar: normalizedWifeAadhaar,
         voterId: isRef ? "" : wifeVoterOrRef.trim().toUpperCase(),
         referenceNo: isRef ? wifeVoterOrRef.trim().toUpperCase() : "",
         voterIdType: (isRef && wifeVoterOrRef.trim() ? "reference" : "epic") as
           | "epic"
           | "reference",
-        mobile: sanitizeDigits(wifeMobile, 10),
+        mobile: normalizedWifeMobile,
         partNo: wifePartNo.trim(),
         serialNo: wifeSerialNo.trim(),
       },
       husband: {
         fullName: husbandName.trim(),
-        aadhaarLast4: sanitizeDigits(husbandAadhaar, 4),
+        aadhaarLast4: normalizedHusbandLast4,
         voterId: husbandVoterId.trim().toUpperCase(),
       },
       location: isOther
@@ -166,10 +252,27 @@ function RecordFormModalContent({
 
     const parsed = villagerFormSchema.safeParse(payload);
     if (!parsed.success) {
-      const firstIssue = parsed.error.issues[0]?.message ?? "Invalid input";
-      setFormError(firstIssue);
+      for (const issue of parsed.error.issues) {
+        const pathKey = issue.path.join(".") as FieldErrorKey;
+        if (pathKey && !nextErrors[pathKey]) {
+          nextErrors[pathKey] = issue.message;
+        }
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      focusFirstInvalidField(nextErrors);
       return;
     }
+
+    if (!parsed.success) {
+      setServerError(parsed.error.issues[0]?.message ?? "Invalid input");
+      return;
+    }
+
+    setFieldErrors({});
+    const cleanedRegRef = registrationRefNo.trim().toUpperCase();
 
     setSubmitting(true);
     try {
@@ -177,6 +280,7 @@ function RecordFormModalContent({
         await updateRecord({
           id: editingRecord._id,
           isPaid,
+          registrationRefNo: cleanedRegRef,
           wife: parsed.data.wife,
           husband: parsed.data.husband,
           location: parsed.data.location,
@@ -186,6 +290,7 @@ function RecordFormModalContent({
         await createRecord({
           category: parsed.data.category,
           isPaid,
+          registrationRefNo: cleanedRegRef,
           wife: parsed.data.wife,
           husband: parsed.data.husband,
           location: parsed.data.location,
@@ -198,15 +303,26 @@ function RecordFormModalContent({
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Could not save record.";
-      setFormError(msg);
+      setServerError(msg);
       toast.error("Failed to save record");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const inputClass =
-    "h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft)]";
+  const getInputClass = (hasError = false, extra = "") =>
+    cn(
+      "h-10 w-full rounded-lg border bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:outline-none focus:ring-2",
+      hasError
+        ? "border-[var(--danger)] ring-2 ring-red-500/20 focus:border-[var(--danger)] focus:ring-red-500/25"
+        : "border-[var(--border)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:ring-[var(--accent-soft)]",
+      extra
+    );
+
+  const voterOrRefError =
+    wifeIdType === "reference"
+      ? fieldErrors["wife.referenceNo"]
+      : fieldErrors["wife.voterId"];
 
   return (
     <div
@@ -252,17 +368,12 @@ function RecordFormModalContent({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+        <form
+          onSubmit={handleSubmit}
+          noValidate
+          className="flex min-h-0 flex-1 flex-col"
+        >
           <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
-            {formError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-red-300/40 bg-[var(--danger-soft)] px-3.5 py-2.5 text-sm text-[var(--danger)]"
-              >
-                {formError}
-              </div>
-            )}
-
             {/* Category & Payment Status Row */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -349,41 +460,108 @@ function RecordFormModalContent({
               </legend>
               <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="wife-full-name"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Wife Full Name
                   </label>
                   <input
+                    id="wife-full-name"
+                    ref={(el) => {
+                      inputRefs.current["wife.fullName"] = el;
+                    }}
                     type="text"
                     value={wifeName}
-                    onChange={(e) => setWifeName(e.target.value)}
+                    onChange={(e) => {
+                      setWifeName(e.target.value);
+                      clearFieldError("wife.fullName");
+                    }}
+                    aria-invalid={Boolean(fieldErrors["wife.fullName"])}
+                    aria-describedby={
+                      fieldErrors["wife.fullName"]
+                        ? "wife-full-name-error"
+                        : undefined
+                    }
                     placeholder="e.g., Sunita Devi"
-                    className={inputClass}
+                    className={getInputClass(
+                      Boolean(fieldErrors["wife.fullName"])
+                    )}
                   />
+                  {fieldErrors["wife.fullName"] && (
+                    <p
+                      id="wife-full-name-error"
+                      role="alert"
+                      className="mt-1 text-xs font-medium text-[var(--danger)]"
+                    >
+                      {fieldErrors["wife.fullName"]}
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="wife-aadhaar"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Wife Aadhaar Number
                   </label>
                   <input
+                    id="wife-aadhaar"
+                    ref={(el) => {
+                      inputRefs.current["wife.aadhaar"] = el;
+                    }}
                     type="text"
                     inputMode="numeric"
-                    maxLength={12}
                     disabled={waitingForAadhaar}
                     value={wifeAadhaarValue}
-                    onChange={(e) =>
-                      setWifeAadhaarDraft(sanitizeDigits(e.target.value, 12))
+                    onChange={(e) => {
+                      setWifeAadhaarDraft(
+                        normalizeIdDigits(e.target.value, "full12")
+                      );
+                      clearFieldError("wife.aadhaar");
+                    }}
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      setWifeAadhaarDraft(
+                        normalizeIdDigits(
+                          e.clipboardData.getData("text"),
+                          "full12"
+                        )
+                      );
+                      clearFieldError("wife.aadhaar");
+                    }}
+                    aria-invalid={Boolean(fieldErrors["wife.aadhaar"])}
+                    aria-describedby={
+                      fieldErrors["wife.aadhaar"]
+                        ? "wife-aadhaar-error"
+                        : undefined
                     }
                     placeholder={
                       waitingForAadhaar ? "Loading..." : "12-digit number"
                     }
-                    className={`${inputClass} font-mono`}
+                    className={getInputClass(
+                      Boolean(fieldErrors["wife.aadhaar"]),
+                      "font-mono"
+                    )}
                   />
+                  {fieldErrors["wife.aadhaar"] && (
+                    <p
+                      id="wife-aadhaar-error"
+                      role="alert"
+                      className="mt-1 text-xs font-medium text-[var(--danger)]"
+                    >
+                      {fieldErrors["wife.aadhaar"]}
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
-                    <label className="text-xs font-semibold text-[var(--text-secondary)]">
+                    <label
+                      htmlFor="wife-voter-or-ref"
+                      className="text-xs font-semibold text-[var(--text-secondary)]"
+                    >
                       {wifeIdType === "reference"
                         ? "Wife Reference No. (Form 6)"
                         : "Wife Voter ID / EPIC"}
@@ -391,7 +569,11 @@ function RecordFormModalContent({
                     <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--bg-surface)] p-0.5">
                       <button
                         type="button"
-                        onClick={() => setWifeIdType("epic")}
+                        onClick={() => {
+                          setWifeIdType("epic");
+                          clearFieldError("wife.voterId");
+                          clearFieldError("wife.referenceNo");
+                        }}
                         className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
                           wifeIdType === "epic"
                             ? "bg-[var(--accent)] text-white"
@@ -402,7 +584,11 @@ function RecordFormModalContent({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setWifeIdType("reference")}
+                        onClick={() => {
+                          setWifeIdType("reference");
+                          clearFieldError("wife.voterId");
+                          clearFieldError("wife.referenceNo");
+                        }}
                         className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
                           wifeIdType === "reference"
                             ? "bg-[var(--ref-accent)] text-white"
@@ -414,61 +600,144 @@ function RecordFormModalContent({
                     </div>
                   </div>
                   <input
+                    id="wife-voter-or-ref"
+                    ref={(el) => {
+                      inputRefs.current["wife.voterId"] = el;
+                      inputRefs.current["wife.referenceNo"] = el;
+                    }}
                     type="text"
                     maxLength={32}
                     value={wifeVoterOrRef}
-                    onChange={(e) => setWifeVoterOrRef(e.target.value)}
+                    onChange={(e) => {
+                      setWifeVoterOrRef(e.target.value);
+                      clearFieldError("wife.voterId");
+                      clearFieldError("wife.referenceNo");
+                    }}
+                    aria-invalid={Boolean(voterOrRefError)}
+                    aria-describedby={
+                      voterOrRefError ? "wife-voter-ref-error" : undefined
+                    }
                     placeholder={
                       wifeIdType === "reference"
                         ? "Form 6 reference number"
                         : "EPIC / Voter ID"
                     }
-                    className={`${inputClass} font-mono uppercase`}
+                    className={getInputClass(
+                      Boolean(voterOrRefError),
+                      "font-mono uppercase"
+                    )}
                   />
+                  {voterOrRefError && (
+                    <p
+                      id="wife-voter-ref-error"
+                      role="alert"
+                      className="mt-1 text-xs font-medium text-[var(--danger)]"
+                    >
+                      {voterOrRefError}
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="wife-mobile"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Wife Mobile Number
                   </label>
                   <input
+                    id="wife-mobile"
+                    ref={(el) => {
+                      inputRefs.current["wife.mobile"] = el;
+                    }}
                     type="tel"
                     inputMode="numeric"
-                    maxLength={10}
                     value={wifeMobile}
-                    onChange={(e) =>
-                      setWifeMobile(sanitizeDigits(e.target.value, 10))
+                    onChange={(e) => {
+                      setWifeMobile(sanitizeDigits(e.target.value, 10));
+                      clearFieldError("wife.mobile");
+                    }}
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      setWifeMobile(
+                        sanitizeDigits(e.clipboardData.getData("text"), 10)
+                      );
+                      clearFieldError("wife.mobile");
+                    }}
+                    aria-invalid={Boolean(fieldErrors["wife.mobile"])}
+                    aria-describedby={
+                      fieldErrors["wife.mobile"]
+                        ? "wife-mobile-error"
+                        : undefined
                     }
                     placeholder="10-digit mobile"
-                    className={`${inputClass} font-mono`}
+                    className={getInputClass(
+                      Boolean(fieldErrors["wife.mobile"]),
+                      "font-mono"
+                    )}
                   />
+                  {fieldErrors["wife.mobile"] && (
+                    <p
+                      id="wife-mobile-error"
+                      role="alert"
+                      className="mt-1 text-xs font-medium text-[var(--danger)]"
+                    >
+                      {fieldErrors["wife.mobile"]}
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="wife-part-no"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Wife Part Number
                   </label>
                   <input
+                    id="wife-part-no"
+                    ref={(el) => {
+                      inputRefs.current["wife.partNo"] = el;
+                    }}
                     type="text"
                     maxLength={30}
                     value={wifePartNo}
-                    onChange={(e) => setWifePartNo(e.target.value)}
+                    onChange={(e) => {
+                      setWifePartNo(e.target.value);
+                      clearFieldError("wife.partNo");
+                    }}
                     placeholder="Part number"
-                    className={`${inputClass} font-mono`}
+                    className={getInputClass(
+                      Boolean(fieldErrors["wife.partNo"]),
+                      "font-mono"
+                    )}
                   />
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="wife-serial-no"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Wife Serial Number
                   </label>
                   <input
+                    id="wife-serial-no"
+                    ref={(el) => {
+                      inputRefs.current["wife.serialNo"] = el;
+                    }}
                     type="text"
                     maxLength={30}
                     value={wifeSerialNo}
-                    onChange={(e) => setWifeSerialNo(e.target.value)}
+                    onChange={(e) => {
+                      setWifeSerialNo(e.target.value);
+                      clearFieldError("wife.serialNo");
+                    }}
                     placeholder="Serial number"
-                    className={`${inputClass} font-mono`}
+                    className={getInputClass(
+                      Boolean(fieldErrors["wife.serialNo"]),
+                      "font-mono"
+                    )}
                   />
                 </div>
               </div>
@@ -480,46 +749,108 @@ function RecordFormModalContent({
               </legend>
               <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="husband-full-name"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Husband Full Name
                   </label>
                   <input
+                    id="husband-full-name"
+                    ref={(el) => {
+                      inputRefs.current["husband.fullName"] = el;
+                    }}
                     type="text"
                     value={husbandName}
-                    onChange={(e) => setHusbandName(e.target.value)}
+                    onChange={(e) => {
+                      setHusbandName(e.target.value);
+                      clearFieldError("husband.fullName");
+                    }}
                     placeholder="e.g., Rajesh Kumar"
-                    className={inputClass}
+                    className={getInputClass(
+                      Boolean(fieldErrors["husband.fullName"])
+                    )}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="husband-aadhaar"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Husband Aadhaar (Last 4 Digits)
                   </label>
                   <input
+                    id="husband-aadhaar"
+                    ref={(el) => {
+                      inputRefs.current["husband.aadhaarLast4"] = el;
+                    }}
                     type="text"
                     inputMode="numeric"
-                    maxLength={4}
                     value={husbandAadhaar}
-                    onChange={(e) =>
-                      setHusbandAadhaar(sanitizeDigits(e.target.value, 4))
+                    onChange={(e) => {
+                      setHusbandAadhaar(
+                        normalizeIdDigits(e.target.value, "last4")
+                      );
+                      clearFieldError("husband.aadhaarLast4");
+                    }}
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      setHusbandAadhaar(
+                        normalizeIdDigits(
+                          e.clipboardData.getData("text"),
+                          "last4"
+                        )
+                      );
+                      clearFieldError("husband.aadhaarLast4");
+                    }}
+                    aria-invalid={Boolean(fieldErrors["husband.aadhaarLast4"])}
+                    aria-describedby={
+                      fieldErrors["husband.aadhaarLast4"]
+                        ? "husband-aadhaar-error"
+                        : undefined
                     }
                     placeholder="Last 4 digits"
-                    className={`${inputClass} font-mono`}
+                    className={getInputClass(
+                      Boolean(fieldErrors["husband.aadhaarLast4"]),
+                      "font-mono"
+                    )}
                   />
+                  {fieldErrors["husband.aadhaarLast4"] && (
+                    <p
+                      id="husband-aadhaar-error"
+                      role="alert"
+                      className="mt-1 text-xs font-medium text-[var(--danger)]"
+                    >
+                      {fieldErrors["husband.aadhaarLast4"]}
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="husband-voter-id"
+                    className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                  >
                     Husband Voter ID / EPIC
                   </label>
                   <input
+                    id="husband-voter-id"
+                    ref={(el) => {
+                      inputRefs.current["husband.voterId"] = el;
+                    }}
                     type="text"
                     maxLength={24}
                     value={husbandVoterId}
-                    onChange={(e) => setHusbandVoterId(e.target.value)}
+                    onChange={(e) => {
+                      setHusbandVoterId(e.target.value);
+                      clearFieldError("husband.voterId");
+                    }}
                     placeholder="EPIC / Voter ID"
-                    className={`${inputClass} font-mono uppercase`}
+                    className={getInputClass(
+                      Boolean(fieldErrors["husband.voterId"]),
+                      "font-mono uppercase"
+                    )}
                   />
                 </div>
               </div>
@@ -540,7 +871,7 @@ function RecordFormModalContent({
                       value={district}
                       onChange={(e) => setDistrict(e.target.value)}
                       placeholder="District"
-                      className={inputClass}
+                      className={getInputClass()}
                     />
                   </div>
 
@@ -553,7 +884,7 @@ function RecordFormModalContent({
                       value={tehsil}
                       onChange={(e) => setTehsil(e.target.value)}
                       placeholder="Tehsil"
-                      className={inputClass}
+                      className={getInputClass()}
                     />
                   </div>
 
@@ -566,7 +897,7 @@ function RecordFormModalContent({
                       value={block}
                       onChange={(e) => setBlock(e.target.value)}
                       placeholder="Block"
-                      className={inputClass}
+                      className={getInputClass()}
                     />
                   </div>
 
@@ -579,7 +910,7 @@ function RecordFormModalContent({
                       value={gramPanchayat}
                       onChange={(e) => setGramPanchayat(e.target.value)}
                       placeholder="Gram Panchayat"
-                      className={inputClass}
+                      className={getInputClass()}
                     />
                   </div>
 
@@ -592,11 +923,43 @@ function RecordFormModalContent({
                       value={village}
                       onChange={(e) => setVillage(e.target.value)}
                       placeholder="Village"
-                      className={inputClass}
+                      className={getInputClass()}
                     />
                   </div>
                 </div>
               </fieldset>
+            )}
+
+            <fieldset className="rounded-xl border border-emerald-500/30 bg-[var(--success-soft)] p-4">
+              <legend className="px-1.5 text-xs font-bold uppercase tracking-wider text-[var(--success)]">
+                Registration Status
+              </legend>
+              <div className="mt-2">
+                <label
+                  htmlFor="registration-ref-no"
+                  className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]"
+                >
+                  Registration Reference No. (After Registration)
+                </label>
+                <input
+                  id="registration-ref-no"
+                  type="text"
+                  maxLength={64}
+                  value={registrationRefNo}
+                  onChange={(e) => setRegistrationRefNo(e.target.value)}
+                  placeholder="Paste reference number received after registration"
+                  className={getInputClass(false, "font-mono uppercase")}
+                />
+              </div>
+            </fieldset>
+
+            {serverError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-300/40 bg-[var(--danger-soft)] px-3.5 py-2.5 text-sm text-[var(--danger)]"
+              >
+                {serverError}
+              </div>
             )}
           </div>
 

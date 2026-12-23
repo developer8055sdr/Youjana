@@ -1,13 +1,8 @@
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import {
-  mutation,
-  query,
-  type MutationCtx,
-  type QueryCtx,
-} from "./_generated/server";
-import { authComponent } from "./auth";
+import { mutation, query, type MutationCtx } from "./_generated/server";
+import { requireApprovedAccess, resolveAccessState } from "./access";
 import {
   categoryValidator,
   husbandValidator,
@@ -50,22 +45,6 @@ interface LocationInput {
   block: string;
   gramPanchayat: string;
   village: string;
-}
-
-async function getOptionalAuthUser(ctx: QueryCtx | MutationCtx) {
-  try {
-    return await authComponent.getAuthUser(ctx);
-  } catch {
-    return null;
-  }
-}
-
-async function requireAuthUser(ctx: QueryCtx | MutationCtx) {
-  const user = await getOptionalAuthUser(ctx);
-  if (!user) {
-    throw new ConvexError("Unauthorized");
-  }
-  return user;
 }
 
 function cleanStr(value: string | undefined, maxLen = 120): string {
@@ -119,12 +98,14 @@ async function computeAadhaarHash(
 
 function normalizeRecordFields(input: {
   category: Category;
+  registrationRefNo?: string;
   wife: WifeInput;
   husband: HusbandInput;
   location?: LocationInput;
 }) {
   const rawVoterId = cleanUpperStr(input.wife.voterId, 32);
   const rawReferenceNo = cleanUpperStr(input.wife.referenceNo, 32);
+  const registrationRefNo = cleanUpperStr(input.registrationRefNo, 64);
   const voterIdType: "epic" | "reference" =
     input.wife.voterIdType === "reference" ||
     (!rawVoterId && Boolean(rawReferenceNo))
@@ -192,6 +173,7 @@ function normalizeRecordFields(input: {
     wife.fullName,
     wife.voterId,
     wife.referenceNo,
+    registrationRefNo,
     wife.mobile,
     wife.partNo,
     wife.serialNo,
@@ -224,6 +206,7 @@ function normalizeRecordFields(input: {
   const dedupeKey = dedupeParts.join("|");
 
   return {
+    registrationRefNo,
     wife,
     husband,
     location,
@@ -242,6 +225,7 @@ function toSafeRecord(doc: Doc<"villagers">) {
     isCompleted: doc.isCompleted,
     isDisabled: doc.isDisabled,
     isPaid: Boolean(doc.isPaid),
+    registrationRefNo: doc.registrationRefNo ?? "",
     hasReferenceNo: doc.hasReferenceNo,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -357,12 +341,13 @@ async function applyStatsDelta(
 export const getDashboardStats = query({
   args: {},
   handler: async (ctx) => {
-    const user = await getOptionalAuthUser(ctx);
-    if (!user) return null;
+    const access = await resolveAccessState(ctx);
+    if (!access.authorized || !access.userId) return null;
+    const userId = access.userId;
 
     const stats = await ctx.db
       .query("userStats")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
 
     const myVillagers = stats?.myActive ?? 0;
@@ -406,10 +391,11 @@ export const list = query({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await getOptionalAuthUser(ctx);
-    if (!user) {
+    const access = await resolveAccessState(ctx);
+    if (!access.authorized || !access.userId) {
       return { page: [], isDone: true, continueCursor: "" };
     }
+    const userId = access.userId;
 
     const isDisabled = args.visibility === "disabled";
     const trimmedSearch = (args.search ?? "").trim();
@@ -425,7 +411,7 @@ export const list = query({
         .query("villagers")
         .withIndex("by_user_cat_vis_aadhaarHash", (q) =>
           q
-            .eq("userId", user._id)
+            .eq("userId", userId)
             .eq("category", args.category)
             .eq("isDisabled", isDisabled)
             .eq("wifeAadhaarHash", hash)
@@ -447,7 +433,7 @@ export const list = query({
         .withSearchIndex("search_villagers", (q) => {
           let builder = q
             .search("searchText", trimmedSearch)
-            .eq("userId", user._id)
+            .eq("userId", userId)
             .eq("category", args.category)
             .eq("isDisabled", isDisabled);
 
@@ -478,7 +464,7 @@ export const list = query({
             .query("villagers")
             .withIndex("by_user_cat_vis_title", (q) =>
               q
-                .eq("userId", user._id)
+                .eq("userId", userId)
                 .eq("category", args.category)
                 .eq("isDisabled", isDisabled)
             )
@@ -488,7 +474,7 @@ export const list = query({
               .query("villagers")
               .withIndex("by_user_cat_vis_title", (q) =>
                 q
-                  .eq("userId", user._id)
+                  .eq("userId", userId)
                   .eq("category", args.category)
                   .eq("isDisabled", isDisabled)
               )
@@ -498,7 +484,7 @@ export const list = query({
                 .query("villagers")
                 .withIndex("by_user_cat_vis_created", (q) =>
                   q
-                    .eq("userId", user._id)
+                    .eq("userId", userId)
                     .eq("category", args.category)
                     .eq("isDisabled", isDisabled)
                 )
@@ -507,7 +493,7 @@ export const list = query({
                 .query("villagers")
                 .withIndex("by_user_cat_vis_created", (q) =>
                   q
-                    .eq("userId", user._id)
+                    .eq("userId", userId)
                     .eq("category", args.category)
                     .eq("isDisabled", isDisabled)
                 )
@@ -540,10 +526,10 @@ export const list = query({
 export const getSensitiveAadhaar = query({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const doc = await ctx.db.get(args.id);
-    if (!doc || doc.userId !== user._id) {
+    if (!doc || doc.userId !== userId) {
       throw new ConvexError("Record not found");
     }
 
@@ -555,15 +541,17 @@ export const create = mutation({
   args: {
     category: categoryValidator,
     isPaid: v.optional(v.boolean()),
+    registrationRefNo: v.optional(v.string()),
     wife: wifeValidator,
     husband: husbandValidator,
     location: v.optional(locationValidator),
   },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const normalized = normalizeRecordFields({
       category: args.category,
+      registrationRefNo: args.registrationRefNo,
       wife: args.wife,
       husband: args.husband,
       location: args.location,
@@ -574,11 +562,12 @@ export const create = mutation({
     const isPaid = Boolean(args.isPaid);
 
     const id = await ctx.db.insert("villagers", {
-      userId: user._id,
+      userId,
       category: args.category,
       isCompleted: false,
       isDisabled: false,
       isPaid,
+      registrationRefNo: normalized.registrationRefNo || undefined,
       hasReferenceNo: normalized.hasReferenceNo,
       createdAt: now,
       updatedAt: now,
@@ -593,7 +582,7 @@ export const create = mutation({
 
     await applyStatsDelta(
       ctx,
-      user._id,
+      userId,
       getRecordStatContribution(args.category, false, false, 1)
     );
 
@@ -605,20 +594,25 @@ export const update = mutation({
   args: {
     id: v.id("villagers"),
     isPaid: v.optional(v.boolean()),
+    registrationRefNo: v.optional(v.string()),
     wife: wifeValidator,
     husband: husbandValidator,
     location: v.optional(locationValidator),
   },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const existing = await ctx.db.get(args.id);
-    if (!existing || existing.userId !== user._id) {
+    if (!existing || existing.userId !== userId) {
       throw new ConvexError("Record not found");
     }
 
     const normalized = normalizeRecordFields({
       category: existing.category,
+      registrationRefNo:
+        args.registrationRefNo !== undefined
+          ? args.registrationRefNo
+          : existing.registrationRefNo,
       wife: args.wife,
       husband: args.husband,
       location: args.location,
@@ -629,6 +623,7 @@ export const update = mutation({
     await ctx.db.patch(args.id, {
       isPaid:
         args.isPaid !== undefined ? args.isPaid : Boolean(existing.isPaid),
+      registrationRefNo: normalized.registrationRefNo || undefined,
       hasReferenceNo: normalized.hasReferenceNo,
       updatedAt: Date.now(),
       titleSortKey: normalized.titleSortKey,
@@ -647,10 +642,10 @@ export const update = mutation({
 export const toggleCompleted = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const existing = await ctx.db.get(args.id);
-    if (!existing || existing.userId !== user._id) {
+    if (!existing || existing.userId !== userId) {
       throw new ConvexError("Record not found");
     }
 
@@ -661,7 +656,7 @@ export const toggleCompleted = mutation({
     });
 
     if (!existing.isDisabled) {
-      await applyStatsDelta(ctx, user._id, {
+      await applyStatsDelta(ctx, userId, {
         myActive: 0,
         otherActive: 0,
         completedActive: nextCompleted ? 1 : -1,
@@ -677,10 +672,10 @@ export const toggleCompleted = mutation({
 export const togglePaid = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const existing = await ctx.db.get(args.id);
-    if (!existing || existing.userId !== user._id) {
+    if (!existing || existing.userId !== userId) {
       throw new ConvexError("Record not found");
     }
 
@@ -697,10 +692,10 @@ export const togglePaid = mutation({
 export const toggleDisabled = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const existing = await ctx.db.get(args.id);
-    if (!existing || existing.userId !== user._id) {
+    if (!existing || existing.userId !== userId) {
       throw new ConvexError("Record not found");
     }
 
@@ -723,7 +718,7 @@ export const toggleDisabled = mutation({
       1
     );
 
-    await applyStatsDelta(ctx, user._id, {
+    await applyStatsDelta(ctx, userId, {
       myActive: removeOld.myActive + addNew.myActive,
       otherActive: removeOld.otherActive + addNew.otherActive,
       completedActive: removeOld.completedActive + addNew.completedActive,
@@ -738,10 +733,10 @@ export const toggleDisabled = mutation({
 export const remove = mutation({
   args: { id: v.id("villagers") },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const existing = await ctx.db.get(args.id);
-    if (!existing || existing.userId !== user._id) {
+    if (!existing || existing.userId !== userId) {
       throw new ConvexError("Record not found");
     }
 
@@ -749,7 +744,7 @@ export const remove = mutation({
 
     await applyStatsDelta(
       ctx,
-      user._id,
+      userId,
       getRecordStatContribution(
         existing.category,
         existing.isDisabled,
@@ -772,15 +767,16 @@ export const exportRecordsPage = query({
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, args) => {
-    const user = await getOptionalAuthUser(ctx);
-    if (!user) {
+    const access = await resolveAccessState(ctx);
+    if (!access.authorized || !access.userId) {
       return { page: [], isDone: true, continueCursor: "" };
     }
+    const userId = access.userId;
 
     if (args.target === "all") {
       return await ctx.db
         .query("villagers")
-        .withIndex("by_user", (q) => q.eq("userId", user._id))
+        .withIndex("by_user", (q) => q.eq("userId", userId))
         .paginate(args.paginationOpts);
     }
 
@@ -788,7 +784,7 @@ export const exportRecordsPage = query({
     return await ctx.db
       .query("villagers")
       .withIndex("by_user_category", (q) =>
-        q.eq("userId", user._id).eq("category", targetCategory)
+        q.eq("userId", userId).eq("category", targetCategory)
       )
       .paginate(args.paginationOpts);
   },
@@ -807,6 +803,7 @@ export const importBatch = mutation({
         isCompleted: v.optional(v.boolean()),
         isDisabled: v.optional(v.boolean()),
         isPaid: v.optional(v.boolean()),
+        registrationRefNo: v.optional(v.string()),
         createdAt: v.optional(v.number()),
         updatedAt: v.optional(v.number()),
         wife: wifeValidator,
@@ -816,7 +813,7 @@ export const importBatch = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     if (args.records.length > MAX_IMPORT_BATCH_SIZE) {
       throw new ConvexError(
@@ -841,6 +838,7 @@ export const importBatch = mutation({
     for (const item of args.records) {
       const normalized = normalizeRecordFields({
         category: item.category,
+        registrationRefNo: item.registrationRefNo,
         wife: item.wife,
         husband: item.husband,
         location: item.location,
@@ -857,7 +855,7 @@ export const importBatch = mutation({
         const duplicate = await ctx.db
           .query("villagers")
           .withIndex("by_user_dedupeKey", (q) =>
-            q.eq("userId", user._id).eq("dedupeKey", normalized.dedupeKey)
+            q.eq("userId", userId).eq("dedupeKey", normalized.dedupeKey)
           )
           .first();
 
@@ -895,6 +893,7 @@ export const importBatch = mutation({
               isCompleted,
               isDisabled,
               isPaid,
+              registrationRefNo: normalized.registrationRefNo || undefined,
               hasReferenceNo: normalized.hasReferenceNo,
               updatedAt: now,
               titleSortKey: normalized.titleSortKey,
@@ -912,11 +911,12 @@ export const importBatch = mutation({
       }
 
       await ctx.db.insert("villagers", {
-        userId: user._id,
+        userId,
         category: item.category,
         isCompleted,
         isDisabled,
         isPaid,
+        registrationRefNo: normalized.registrationRefNo || undefined,
         hasReferenceNo: normalized.hasReferenceNo,
         createdAt,
         updatedAt,
@@ -943,7 +943,7 @@ export const importBatch = mutation({
       added++;
     }
 
-    await applyStatsDelta(ctx, user._id, delta);
+    await applyStatsDelta(ctx, userId, delta);
 
     return { added, updated, skipped };
   },
@@ -958,19 +958,19 @@ export const clearByTargetBatch = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await requireAuthUser(ctx);
+    const { userId } = await requireApprovedAccess(ctx);
 
     const batch =
       args.target === "all"
         ? await ctx.db
             .query("villagers")
-            .withIndex("by_user", (q) => q.eq("userId", user._id))
+            .withIndex("by_user", (q) => q.eq("userId", userId))
             .take(CLEAR_BATCH_SIZE)
         : await ctx.db
             .query("villagers")
             .withIndex("by_user_category", (q) =>
               q
-                .eq("userId", user._id)
+                .eq("userId", userId)
                 .eq(
                   "category",
                   args.target as "my_villagers" | "other_villagers"
@@ -1001,7 +1001,7 @@ export const clearByTargetBatch = mutation({
       delta.disabledTotal += contrib.disabledTotal;
     }
 
-    await applyStatsDelta(ctx, user._id, delta);
+    await applyStatsDelta(ctx, userId, delta);
 
     return {
       deletedCount: batch.length,

@@ -23,6 +23,17 @@ interface VillagersCollectionViewProps {
   category: VillagerCategory;
 }
 
+function getFriendlyMutationError(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : "";
+  if (msg.includes("ACCESS_DENIED")) {
+    return "Access denied. Your account is not authorized to modify records.";
+  }
+  if (msg.includes("UNAUTHENTICATED")) {
+    return "Session expired. Please sign in again.";
+  }
+  return fallback;
+}
+
 export function VillagersCollectionView({
   category,
 }: VillagersCollectionViewProps) {
@@ -109,8 +120,10 @@ export function VillagersCollectionView({
         prev && prev._id === record._id ? { ...prev, isCompleted: next } : prev
       );
       toast.success(next ? "Marked as completed" : "Marked as pending");
-    } catch {
-      toast.error("Could not update completion status");
+    } catch (err) {
+      toast.error(
+        getFriendlyMutationError(err, "Could not update completion status")
+      );
     }
   };
 
@@ -124,8 +137,10 @@ export function VillagersCollectionView({
         prev && prev._id === record._id ? { ...prev, isPaid: next } : prev
       );
       toast.success(next ? "Marked as Paid" : "Marked as Unpaid");
-    } catch {
-      toast.error("Could not update payment status");
+    } catch (err) {
+      toast.error(
+        getFriendlyMutationError(err, "Could not update payment status")
+      );
     }
   };
 
@@ -133,8 +148,10 @@ export function VillagersCollectionView({
     try {
       const next = await toggleDisabled({ id: record._id });
       toast.success(next ? "Record disabled" : "Record enabled");
-    } catch {
-      toast.error("Could not update record status");
+    } catch (err) {
+      toast.error(
+        getFriendlyMutationError(err, "Could not update record status")
+      );
     }
   };
 
@@ -144,8 +161,8 @@ export function VillagersCollectionView({
       if (previewRecordState?._id === record._id) setPreviewRecordState(null);
       if (focusRecordState?._id === record._id) setFocusRecordState(null);
       toast.success("Record deleted");
-    } catch {
-      toast.error("Could not delete record");
+    } catch (err) {
+      toast.error(getFriendlyMutationError(err, "Could not delete record"));
     }
   };
 

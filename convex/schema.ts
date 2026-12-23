@@ -38,6 +38,7 @@ export default defineSchema({
     isCompleted: v.boolean(),
     isDisabled: v.boolean(),
     isPaid: v.optional(v.boolean()),
+    registrationRefNo: v.optional(v.string()),
     hasReferenceNo: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -107,4 +108,13 @@ export default defineSchema({
     sidebarCollapsed: v.boolean(),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]),
+
+  accessAllowlist: defineTable({
+    email: v.string(),
+    normalizedEmail: v.string(),
+    role: v.union(v.literal("admin"), v.literal("user")),
+    status: v.union(v.literal("approved"), v.literal("revoked")),
+    addedAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_email", ["normalizedEmail"]),
 });

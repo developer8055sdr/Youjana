@@ -1,21 +1,16 @@
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { authComponent } from "./auth";
+import { requireApprovedAccess, resolveAccessState } from "./access";
 
 export const get = query({
   args: {},
   handler: async (ctx) => {
-    let user;
-    try {
-      user = await authComponent.getAuthUser(ctx);
-    } catch {
-      return null;
-    }
-    if (!user) return null;
+    const access = await resolveAccessState(ctx);
+    if (!access.authorized || !access.userId) return null;
 
     const existing = await ctx.db
       .query("userPreferences")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .withIndex("by_user", (q) => q.eq("userId", access.userId))
       .unique();
 
     return {
@@ -31,26 +26,18 @@ export const update = mutation({
     sidebarCollapsed: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    let user;
-    try {
-      user = await authComponent.getAuthUser(ctx);
-    } catch {
-      throw new ConvexError("Unauthorized");
-    }
-    if (!user) {
-      throw new ConvexError("Unauthorized");
-    }
+    const { userId } = await requireApprovedAccess(ctx);
 
     const existing = await ctx.db
       .query("userPreferences")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
 
     const now = Date.now();
 
     if (!existing) {
       await ctx.db.insert("userPreferences", {
-        userId: user._id,
+        userId,
         theme: args.theme ?? "light",
         sidebarCollapsed: args.sidebarCollapsed ?? false,
         updatedAt: now,

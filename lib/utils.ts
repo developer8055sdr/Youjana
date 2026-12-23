@@ -20,6 +20,17 @@ export function sanitizeDigits(val: unknown, maxLen?: number): string {
   return typeof maxLen === "number" ? digits.slice(0, maxLen) : digits;
 }
 
+export function normalizeIdDigits(
+  val: unknown,
+  mode: "full12" | "last4" = "full12"
+): string {
+  const digits = sanitizeDigits(val);
+  if (mode === "last4") {
+    return digits.length > 4 ? digits.slice(-4) : digits;
+  }
+  return digits.slice(0, 12);
+}
+
 export function formatAadhaarDisplay(raw: string, revealed: boolean): string {
   const cleaned = cleanText(raw);
   if (!cleaned) return "";

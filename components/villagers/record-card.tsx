@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   CircleDollarSign,
+  Copy,
   Eye,
   EyeOff,
   Maximize2,
@@ -13,6 +14,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn, formatDateTime, getRecordTitle } from "@/lib/utils";
 import type { SafeVillagerRecord } from "./types";
 
@@ -38,6 +40,7 @@ export function RecordCard({
   onDelete,
 }: RecordCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [copiedRegRef, setCopiedRegRef] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,6 +63,20 @@ export function RecordCard({
 
   const title = getRecordTitle(record);
   const isPaid = Boolean(record.isPaid);
+  const regRefNo = (record.registrationRefNo ?? "").trim();
+
+  const handleCopyRegRef = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!regRefNo) return;
+    try {
+      await navigator.clipboard.writeText(regRefNo);
+      setCopiedRegRef(true);
+      toast.success("Copied Registration Ref No.");
+      window.setTimeout(() => setCopiedRegRef(false), 1500);
+    } catch {
+      toast.error("Could not copy reference number");
+    }
+  };
 
   const wifeRows: Array<{ label: string; value: string; isRef?: boolean }> = [];
   if (record.wife.aadhaarMasked) {
@@ -434,6 +451,39 @@ export function RecordCard({
             </span>
             <span className="truncate">{locationParts.join(" · ")}</span>
           </div>
+        )}
+
+        {/* Bottom Registration Reference Bar (Direct Click-to-Copy) */}
+        {regRefNo && (
+          <button
+            type="button"
+            onClick={handleCopyRegRef}
+            title="Click to copy Registration Reference Number"
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-[var(--success-soft)] px-3 py-2 text-left text-xs transition hover:opacity-90"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+              <span className="shrink-0 font-bold text-[var(--success)]">
+                Done · Reg Ref:
+              </span>
+              <span className="truncate font-mono font-semibold text-[var(--text-primary)]">
+                {regRefNo}
+              </span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-[var(--success)]">
+              {copiedRegRef ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy</span>
+                </>
+              )}
+            </span>
+          </button>
         )}
 
         {/* Updated Footer */}

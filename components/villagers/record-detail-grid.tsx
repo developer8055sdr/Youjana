@@ -218,9 +218,25 @@ export function RecordDetailGrid({
   largeText = false,
 }: RecordDetailGridProps) {
   const husbandLast4 = sanitizeDigits(record.husband.aadhaarLast4).slice(-4);
+  const regRefNo = (record.registrationRefNo ?? "").trim();
 
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      {/* Registration Reference Panel (Shown when present) */}
+      {regRefNo && (
+        <section className="flex flex-col gap-2.5 rounded-xl border border-emerald-500/30 bg-[var(--success-soft)] p-4 md:col-span-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--success)]">
+            Registration Status — Done
+          </h3>
+          <DetailRow
+            label="Registration Reference No."
+            value={regRefNo}
+            mono
+            largeText={largeText}
+          />
+        </section>
+      )}
+
       {/* Wife Panel */}
       <section className="flex flex-col gap-2.5 rounded-xl border border-[var(--bg-wife-border)] bg-[var(--bg-wife)] p-4">
         <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--wife-accent)]">
